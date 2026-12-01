@@ -12,18 +12,48 @@ extman.Command {
 }
 --------------------------------------------------------------------------------
 
+local function sh_quote(s)
+  assert(not s:find("\0", 1, true), "invalid shell argument")
+  return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+
+local function safe_path(p)
+  if p:sub(1, 1) == "-" then
+    return "./" .. p
+  end
+  return p
+end
+
+local function RunShellCommand(command)
+  print(">"..command)
+  local fp, msg = io.popen(command)
+  if fp then
+    local curpos = output.CurrentPos
+    for ln in fp:lines() do print(ln) end
+    if fp:close() then
+      print("SUCCESS")
+    else
+      output:GotoPos(curpos)
+    end
+  else
+    print(msg)
+  end
+end
+--------------------------------------------------------------------------------
+
 function smz_InsertGUID()
   if extman.GetProp('PLAT_GTK') then
-    local fp = io.popen("uuidgen")
+    local fp = io.popen("uuidgen 2>/dev/null")
     if fp then
-      local str = '"'..fp:read("*l"):upper()..'"'
-      editor:AddText(str)
+      local line = fp:read("*l")
       fp:close()
+      if line and line ~= "" then
+        editor:AddText('"' .. line:upper() .. '"')
+      end
     end
   else
     local su = require "sysutils"
-    local str = '"'..su.Uuid(su.Uuid()):upper()..'"'
-    editor:AddText(str)
+    editor:AddText('"' .. su.Uuid(su.Uuid()):upper() .. '"')
   end
 end
 --------------------------------------------------------------------------------
@@ -82,63 +112,44 @@ local function get_far2m_includes()
   end
   return FAR2M_Includes
 end
---------------------------------------------------------------------------------
 
-local function RunShellCommand(command)
-  print(">"..command)
-  local fp, msg = io.popen(command)
-  if fp then
-    local curpos = output.CurrentPos
-    for ln in fp:lines() do print(ln) end
-    if fp:close() then
-      print("SUCCESS")
-    else
-      output:GotoPos(curpos)
-    end
-  else
-    print(msg)
-  end
-end
---------------------------------------------------------------------------------
+local MUSL_Flag
 
 local function get_musl_flag()
-  local fp = io.popen("ldd --version 2>&1")
-  local ver = fp:read("*all")
-  fp:close()
-  return ver:match("musl") and " -D__MUSL__" or ""
+  if MUSL_Flag == nil then
+    local fp = io.popen("ldd --version 2>&1")
+    local ver = fp and fp:read("*all") or ""
+    if fp then fp:close() end
+    MUSL_Flag = ver:match("musl") and " -D__MUSL__" or ""
+  end
+  return MUSL_Flag
 end
 
 function smz_Compile()
-  if nil == props.FilePath:match("/far2m/far/src/") then
+  local dir_start, rel = props.FilePath:match("^(.-/far2m/far)/(src/.+)$")
+  if not dir_start then
     print("OUTSIDE THE WORK TREE"); return
   end
 
   local incl = get_far2m_includes()
-  local dir_start = "~/repos/far2m/far"
   local flags = "-std=c++17 -Wall -fPIC -D_FILE_OFFSET_BITS=64 -DUNICODE" .. get_musl_flag()
   local command = ("cd %s && g++ %s %s -c %s -o /tmp/far2m_tmp.o 2>&1"):format(
-    dir_start, incl, flags, props.FilePath:match("src/.+"))
+    sh_quote(safe_path(dir_start)), incl, flags, sh_quote(rel))
   RunShellCommand(command)
 end
 --------------------------------------------------------------------------------
 
 function smz_GitRestore()
-  local command = ("git restore \"%s\""):format(props.FilePath)
+  local file_path, file_dir, file_name = props.FilePath, props.FileDir, props.FileNameExt
+  if not file_path or file_path == "" then return end
+
+  local command = ("git -C %s restore -- %s 2>&1"):format(
+    sh_quote(safe_path(file_dir)),
+    sh_quote(file_name)
+  )
   RunShellCommand(command)
 end
 --------------------------------------------------------------------------------
-
-local function sh_quote(s)
-  assert(not s:find("\0", 1, true), "invalid shell argument")
-  return "'" .. s:gsub("'", "'\\''") .. "'"
-end
-
-local function safe_path(p)
-  if p:sub(1, 1) == "-" then
-    return "./" .. p
-  end
-  return p
-end
 
 function smz_ShowGitDiff()
   local file_path = props.FilePath
@@ -153,8 +164,8 @@ function smz_ShowGitDiff()
   local p = io.popen(probe_cmd, "r")
   local inside, prefix
   if p then
-    inside = p:read("l")
-    prefix = p:read("l") or ""
+    inside = p:read("*l")
+    prefix = p:read("*l") or ""
     p:close()
   end
 
