@@ -128,14 +128,68 @@ function smz_GitRestore()
 end
 --------------------------------------------------------------------------------
 
-function smz_ShowGitDiff()
-  local tmpdir = (os.getenv("TMPDIR") or "/tmp") .. "/scite-diffs"
-  local rel_path = props.FilePath:gsub(".*/repos/[^/]+/", "")
-  local head_path = tmpdir.."/".. props.FileNameExt
-  local gitshow = ("git show \"HEAD:%s\" > %s"):format(rel_path, head_path)
+local function sh_quote(s)
+  assert(not s:find("\0", 1, true), "invalid shell argument")
+  return "'" .. s:gsub("'", "'\\''") .. "'"
+end
 
-  os.execute("mkdir " .. tmpdir)
-  os.execute(gitshow)
-  os.execute(("meld %q %q &"):format(head_path, props.FilePath))
+local function safe_path(p)
+  if p:sub(1, 1) == "-" then
+    return "./" .. p
+  end
+  return p
+end
+
+function smz_ShowGitDiff()
+  local file_path = props.FilePath
+  local file_dir = props.FileDir
+  local file_name = props.FileNameExt
+  if not file_path or file_path == "" then return end
+
+  -- 1. Ask Git directly if we're in a work tree and get the repo-relative prefix
+  local probe_cmd = ("git -C %s rev-parse --is-inside-work-tree --show-prefix 2>/dev/null"):format(
+    sh_quote(safe_path(file_dir))
+  )
+  local p = io.popen(probe_cmd, "r")
+  local inside, prefix
+  if p then
+    inside = p:read("l")
+    prefix = p:read("l") or ""
+    p:close()
+  end
+
+  if inside ~= "true" then
+    print("smz_ShowGitDiff: file is not inside a Git repository.")
+    return
+  end
+
+  local rel_path = prefix .. file_name
+
+  -- 2. Prepare temp directory and extract HEAD snapshot
+  local tmpdir = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/scite-diffs"
+  os.execute("mkdir -p " .. sh_quote(safe_path(tmpdir)) .. " 2>/dev/null")
+
+  local head_path = tmpdir .. "/HEAD__" .. rel_path:gsub("/", "__")
+  os.remove(head_path)
+
+  local gitshow = ("git -C %s show %s > %s 2>/dev/null"):format(
+    sh_quote(safe_path(file_dir)),
+    sh_quote("HEAD:" .. rel_path),
+    sh_quote(head_path)
+  )
+
+  if not os.execute(gitshow) then
+    os.remove(head_path)
+    print("smz_ShowGitDiff: file does not exist in HEAD: " .. rel_path)
+    return
+  end
+
+  -- 3. Lock snapshot read-only and launch Meld fully detached
+  os.execute("chmod 444 " .. sh_quote(safe_path(head_path)) .. " 2>/dev/null")
+  local meldcmd = ("meld %s %s </dev/null >/dev/null 2>&1 &"):format(
+    sh_quote(safe_path(head_path)),
+    sh_quote(safe_path(file_path))
+  )
+  os.execute(meldcmd)
 end
 --------------------------------------------------------------------------------
